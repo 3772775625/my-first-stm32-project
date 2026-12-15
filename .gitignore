@@ -1,0 +1,12 @@
+﻿Objects/
+Listings/
+DebugConfig/
+*.uvguix.*
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.map
+*.lst
