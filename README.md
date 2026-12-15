@@ -1,2 +1,2 @@
-# STM32 学习项目
-跟着B站上江科大的视频学习
+# the first STM32 project
+基于二维舵机云台与openmv实现的自动追踪
