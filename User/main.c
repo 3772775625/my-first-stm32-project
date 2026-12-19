@@ -7,7 +7,7 @@
 int main(void)
 {
 	uint16_t i;
-	Servo_Init();
+	Servo1_Init();
 	
 	
 	while (1)
@@ -15,12 +15,12 @@ int main(void)
 		
 		for(i=1;i<=180;i++)
 	        {
-	        Servo_SetAngle(i);
+	        Servo1_SetAngle(i);
 				Delay_ms(10);
 	        }
 		for(i=180;i>=1;i--)
 	        {
-	        Servo_SetAngle(i);
+	        Servo1_SetAngle(i);
 					Delay_ms(10);
 	        }
 	}	
