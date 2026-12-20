@@ -715,16 +715,6 @@
               <FilePath>.\Hardware\Key.h</FilePath>
             </File>
             <File>
-              <FileName>LED.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\LED.c</FilePath>
-            </File>
-            <File>
-              <FileName>LED.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\LED.h</FilePath>
-            </File>
-            <File>
               <FileName>OLED.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\Hardware\OLED.c</FilePath>
@@ -740,46 +730,6 @@
               <FilePath>.\Hardware\OLED_Font.h</FilePath>
             </File>
             <File>
-              <FileName>Buzzer.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\Buzzer.c</FilePath>
-            </File>
-            <File>
-              <FileName>Buzzer.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\Buzzer.h</FilePath>
-            </File>
-            <File>
-              <FileName>Light sensor.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\Light sensor.c</FilePath>
-            </File>
-            <File>
-              <FileName>Light sensor.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\Light sensor.h</FilePath>
-            </File>
-            <File>
-              <FileName>CountSensor.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\CountSensor.c</FilePath>
-            </File>
-            <File>
-              <FileName>CountSensor.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\CountSensor.h</FilePath>
-            </File>
-            <File>
-              <FileName>Encoder.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\Encoder.c</FilePath>
-            </File>
-            <File>
-              <FileName>Encoder.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\Encoder.h</FilePath>
-            </File>
-            <File>
               <FileName>PWM.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\Hardware\PWM.c</FilePath>
@@ -788,26 +738,6 @@
               <FileName>PWM.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\Hardware\PWM.h</FilePath>
-            </File>
-            <File>
-              <FileName>IC.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\IC.c</FilePath>
-            </File>
-            <File>
-              <FileName>IC.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\IC.h</FilePath>
-            </File>
-            <File>
-              <FileName>AD.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\AD.c</FilePath>
-            </File>
-            <File>
-              <FileName>AD.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\AD.h</FilePath>
             </File>
             <File>
               <FileName>Serial.c</FileName>
@@ -838,21 +768,6 @@
               <FileName>MyI2C.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\Hardware\MyI2C.h</FilePath>
-            </File>
-            <File>
-              <FileName>MPU6050.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\Hardware\MPU6050.c</FilePath>
-            </File>
-            <File>
-              <FileName>MPU6050.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\MPU6050.h</FilePath>
-            </File>
-            <File>
-              <FileName>MPU6050_Reg.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>.\Hardware\MPU6050_Reg.h</FilePath>
             </File>
           </Files>
         </Group>
