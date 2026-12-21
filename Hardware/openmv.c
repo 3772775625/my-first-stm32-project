@@ -1,6 +1,5 @@
 #include "stm32f10x.h"                  // Device header
 
-uint8_t Openmv_Serial_TxPacket;
 uint8_t Openmv_Serial_RxPacket[4];
 uint8_t Openmv_Serial_RxFlag;
 
@@ -49,11 +48,11 @@ void Openmv_Serial_SendByte(uint8_t Byte)
 	while (USART_GetFlagStatus(USART3, USART_FLAG_TXE) == RESET);
 }
 
-void Openmv_Serial_SendPacket(void)
+void Openmv_Serial_SendPacket(uint8_t Byte)
 {
 	Openmv_Serial_SendByte(0xAA);	
 	Openmv_Serial_SendByte(0x55);
-	Openmv_Serial_SendByte(Openmv_Serial_TxPacket);	
+	Openmv_Serial_SendByte(Byte);	
 	Openmv_Serial_SendByte(0x5A);
 }
 
