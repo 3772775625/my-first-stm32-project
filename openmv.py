@@ -5,6 +5,22 @@
 # Single Color RGB565 Blob Tracking Example
 #
 # This example shows off single color RGB565 tracking using the OpenMV Cam.
+#
+# =============================================================================
+# 通信协议速查（UART3，115200-8-N-1，TX=P4，RX=P5，必须与 STM32 共地）
+#
+# OpenMV -> STM32（7 字节/帧，每帧发送）:
+#   0xAA 0x55 | 画面中心X | 画面中心Y | 目标中心X | 目标中心Y | 0x5A
+#   坐标范围 0~254；目标两字节为 0xFF,0xFF 表示本帧未检测到目标
+#
+# STM32 -> OpenMV（4 字节/命令）:
+#   0xAA 0x55 | CMD | 0x5A
+#   CMD = 0x01 进入休眠（传感器 sleep，约省 40mA）；CMD = 0x02 退出休眠
+#
+# 坐标换算: byte = pixel * 254 // max_pixel；pixel = byte * max_pixel // 254
+#   X 的 max_pixel = 319，Y 的 max_pixel = 239
+#   画面中心 (160,120) 压缩后固定为 (127,127)
+# =============================================================================
 
 import csi
 import image
@@ -37,18 +53,6 @@ uart = UART(3, 115200)
 FRAME_W = 320
 FRAME_H = 240
 
-# 数据包结构（共 7 字节）：
-#   [0] 0xAA  帧头1
-#   [1] 0x55  帧头2
-#   [2] 画面中心X     0~254
-#   [3] 画面中心Y     0~254
-#   [4] 目标色块中心X  0~254（0xFF 表示本帧未检测到目标）
-#   [5] 目标色块中心Y  0~254（0xFF 表示本帧未检测到目标）
-#   [6] 0x5A  帧尾
-#
-# 坐标压缩说明：QVGA 横向 0~319 超出一个字节，因此四个坐标统一压缩到 0~254，
-# 公式：byte = pixel * 254 // max_pixel，反算：pixel = byte * max_pixel // 254
-# X 的 max_pixel = 319，Y 的 max_pixel = 239；画面中心 (160,120) 压缩后为 (127,127)。
 HEAD1 = 0xAA
 HEAD2 = 0x55
 TAIL = 0x5A
@@ -58,11 +62,63 @@ IMG_CY_BYTE = (FRAME_H // 2) * 254 // (FRAME_H - 1)
 
 packet = bytearray(7)
 
+# -------- STM32 -> OpenMV 命令帧（4 字节）：0xAA 0x55 CMD 0x5A --------
+CMD_SLEEP = 0x01
+CMD_WAKE = 0x02
+
+cmd_state = 0
+cmd_value = 0
+
+
+def poll_command():
+    # 非阻塞解析命令帧，返回 CMD 字节；没有完整命令时返回 None
+    global cmd_state, cmd_value
+    while uart.any():
+        data = uart.read(1)
+        if not data:
+            break
+        b = data[0]
+        if cmd_state == 0:
+            cmd_state = 1 if b == HEAD1 else 0
+        elif cmd_state == 1:
+            if b == HEAD2:
+                cmd_state = 2
+            else:
+                cmd_state = 1 if b == HEAD1 else 0
+        elif cmd_state == 2:
+            cmd_value = b
+            cmd_state = 3
+        else:
+            cmd_state = 0
+            if b == TAIL:
+                return cmd_value
+    return None
+
+
+def enter_sleep():
+    # 传感器进入休眠，MCU 与 UART 继续工作，等待 STM32 发唤醒命令
+    print("SLEEP")
+    csi0.sleep(True)
+    while True:
+        if poll_command() == CMD_WAKE:
+            csi0.sleep(False)
+            csi0.snapshot(time=1000)  # 唤醒后等自动曝光重新稳定
+            print("WAKE")
+            return
+        time.sleep_ms(10)
+
+
+def handle_command(cmd):
+    if cmd == CMD_SLEEP:
+        enter_sleep()
+
+
 # Only blobs that with more pixels than "pixel_threshold" and more area than "area_threshold" are
 # returned by "find_blobs" below. Change "pixels_threshold" and "area_threshold" if you change the
 # camera resolution. "merge=True" merges all overlapping blobs in the image.
 
 while True:
+    handle_command(poll_command())
     clock.tick()
     img = csi0.snapshot()
 
