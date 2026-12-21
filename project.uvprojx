@@ -769,6 +769,16 @@
               <FileType>5</FileType>
               <FilePath>.\Hardware\MyI2C.h</FilePath>
             </File>
+            <File>
+              <FileName>openmv.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Hardware\openmv.c</FilePath>
+            </File>
+            <File>
+              <FileName>openmv.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\Hardware\openmv.h</FilePath>
+            </File>
           </Files>
         </Group>
       </Groups>
