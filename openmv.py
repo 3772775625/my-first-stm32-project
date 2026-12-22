@@ -31,17 +31,27 @@ from pyb import UART
 threshold_index = 0  # 0 for red, 1 for green, 2 for blue
 
 # Color Tracking Thresholds (L Min, L Max, A Min, A Max, B Min, B Max)
-# The below thresholds track in general red/green/blue things. You may wish to tune them...
+# 注意：当前红色阈值 L 上限只有 28，是在很暗的画面下取出来的。
+# 曝光调亮后必须用 工具 -> 机器视觉 -> 阈值编辑器 重新取一遍，否则会匹配不到目标。
 thresholds = [
-    (30, 100, 15, 127, 15, 127),  # generic_red_thresholds
-    (30, 100, -64, -8, -32, 32),  # generic_green_thresholds
+    (13, 54, 19, 127, -128, 127),  # generic_red_thresholds
+    (15, 23, -15, 12, 0, 43),  # generic_green_thresholds
     (0, 30, 0, 64, -128, 0),  # generic_blue_thresholds
 ]
+
+# -------- 曝光设置：画面太暗就加大 EXPOSURE_US，画面发白/过曝就减小 --------
+# QVGA@30fps 下单帧最长约 33000us，一般 10000~25000 之间够用
+EXPOSURE_US = 20000
 
 csi0 = csi.CSI()
 csi0.reset()
 csi0.pixformat(csi.RGB565)
 csi0.framesize(csi.QVGA)
+
+# 固定曝光，避免自动曝光被画面里的亮部带偏（"开机亮、一会变暗"）
+csi0.auto_exposure(False, exposure_us=EXPOSURE_US)
+
+# 在固定曝光下让自动增益/白平衡收敛，再锁死（颜色追踪必须关自动增益和白平衡）
 csi0.snapshot(time=2000)
 csi0.auto_gain(False)  # must be turned off for color tracking
 csi0.auto_whitebal(False)  # must be turned off for color tracking
@@ -122,33 +132,33 @@ while True:
     clock.tick()
     img = csi0.snapshot()
 
-    # 记录本帧面积最大的色块，作为发给 STM32 的追踪目标
-    target_area = 0
-    target_cx = -1
-    target_cy = -1
-
+    # 只保留面积最大的色块作为追踪目标，画面上也只画这一个框
+    target = None
     for blob in img.find_blobs(
         [thresholds[threshold_index]],
         pixels_threshold=200,
         area_threshold=200,
         merge=True,
     ):
+        if target is None or blob.area > target.area:
+            target = blob
+
+    target_cx = -1
+    target_cy = -1
+    if target is not None:
         # These values depend on the blob not being circular - otherwise they will be shaky.
-        if blob.elongation > 0.5:
-            img.draw_edges(blob.min_corners, color=(255, 0, 0))
-            img.draw_line(image.get_major_axis_line(blob), color=(0, 255, 0))
-            img.draw_line(image.get_minor_axis_line(blob), color=(0, 0, 255))
+        if target.elongation > 0.5:
+            img.draw_edges(target.min_corners, color=(255, 0, 0))
+            img.draw_line(image.get_major_axis_line(target), color=(0, 255, 0))
+            img.draw_line(image.get_minor_axis_line(target), color=(0, 0, 255))
         # These values are stable all the time.
-        img.draw_detection(blob)
+        img.draw_detection(target)
         # Note - the blob rotation is unique to 0-180 only.
         img.draw_keypoints(
-            [(blob.cx, blob.cy, int(math.degrees(blob.rotation)))], size=20
+            [(target.cx, target.cy, int(math.degrees(target.rotation)))], size=20
         )
-        # 面积最大的色块作为追踪目标
-        if blob.area > target_area:
-            target_area = blob.area
-            target_cx = blob.cx
-            target_cy = blob.cy
+        target_cx = target.cx
+        target_cy = target.cy
 
     # -------- 组包并通过 UART 发送给 STM32 --------
     packet[0] = HEAD1
