@@ -3,54 +3,52 @@
 #include "Key.h"
 #include "openmv.h"
 #include "Servo.h"
+#include "PID.h"
 
 /* ============================== 串级 PID 说明 ==============================
  *
- *                      OpenMV 目标像素偏差
+ *                      像素偏差 pos_error
  *                              |
  *                   +----------v----------+
- *                   |  外环：位置环       |  输出：目标角速度 (deg/s)
- *                   |  PID(pos)           |
+ *                   |  外环：位置环       |  输出：目标角速度 vel_ref (deg/s)
+ *                   |  PID_t pos          |
  *                   +----------+----------+
- *                              | vel_ref
+ *                              |
  *                   +----------v----------+
- *                   |  内环：速度环       |  输出：舵机角速度指令 (deg/s)
- *                   |  PID(vel)           |
+ *                   |  内环：速度环       |  输出：舵机角速度指令 speed_cmd (deg/s)
+ *                   |  PID_t vel          |
  *                   +----------+----------+
- *                              | speed_cmd
+ *                              |
  *                     角度积分：angle += speed_cmd * dt
  *                              |
  *                         Servo_SetAngle
  *
- * 外环位置环：反馈量是 OpenMV 给出的目标相对画面中心的像素偏差（图像位置）。
- *             偏差为 0 表示目标已在画面中心。
- * 内环速度环：反馈量是舵机的角速度，让云台按外环要求的速度平滑转动。
- *
- * 注意：当前硬件的舵机没有编码器，无法直接测量真实角速度，所以内环的速度
- *       反馈用“上一周期下发给舵机的角度变化率”来估算。若以后加了编码器或
- *       陀螺仪，只需修改 Axis_Update 里的 speed_fb 计算，外环不用动。
- *
- * 调参顺序：先把 VEL_KP/VEL_KI 调好（速度环响应快、无抖动），
- *           再调 POS_KP/POS_KI（外环先只给 Kp，再少量加 Ki）。
+ * 外环用通用 PID 计算时取 Target = 0、Actual = -pos_error，于是
+ * Error0 = Target - Actual = pos_error，与原来“x_err > 0 时 Servo1 角度增大”
+ * 的方向保持一致。
+ * 内环的速度反馈用“上一周期舵机角度指令的变化率”估算（舵机没有编码器）。
+ * 两个环各是一个独立的 PID_t，PID 算法、参数和选项全部在 System/PID.c 中。
  * ========================================================================= */
 
 /* ---------------------------- 控制周期 ---------------------------- */
-/* 必须与 main 循环里的 Delay_ms(5) 保持一致，改周期时这里要同步改 */
+/* 沿用原工程的 0.005f；当前 main 循环里是 Delay_ms(3)。
+   如果按实际 3ms 计算，可改为 0.003f（Ki、Kd 和速度反馈都会随 dt 换算）。 */
 #define CTRL_DT_S                 0.005f
 
 /* 连续这么多控制周期没有收到 OpenMV 帧，就认为相机离线/休眠，停止转动 */
 #define VISION_TIMEOUT_TICKS      20u      /* 20 * 5ms = 100ms */
 
 /* ------------------------- 外环：位置环参数 ------------------------ */
-/* 输入：像素偏差（0~254 压缩坐标），输出：目标角速度 deg/s */
+/* PID_Update 采用视频中的离散公式，参数已换算为离散系数：
+ *   Ki离散 = Ki连续 * T，Kd离散 = Kd连续 / T；Kp 不变。 */
 #define POS_KP_X                  0.40f    /* [deg/s] / 像素 */
-#define POS_KI_X                  0.05f    /* [deg/s] / (像素*s) */
+#define POS_KI_X                  (0.05f * CTRL_DT_S)   /* 连续域为 0.05 [deg/s]/(像素*s) */
 #define POS_KD_X                  0.0f
 #define POS_KP_Y                  0.40f
-#define POS_KI_Y                  0.05f
+#define POS_KI_Y                  (0.05f * CTRL_DT_S)
 #define POS_KD_Y                  0.0f
 
-/* 位置死区（与原代码相同）：偏差在这个范围内认为已对准中心 */
+/* 位置死区：偏差在这个范围内认为已对准中心（与原代码相同） */
 #define POS_DEADBAND_X            5.0f
 #define POS_DEADBAND_Y            5.0f
 
@@ -59,12 +57,11 @@
 #define VEL_MAX_Y                 40.0f    /* deg/s */
 
 /* ------------------------- 内环：速度环参数 ------------------------ */
-/* 输入：角速度误差 deg/s，输出：舵机角速度指令 deg/s */
 #define VEL_KP_X                  0.50f
-#define VEL_KI_X                  20.0f
+#define VEL_KI_X                  (20.0f * CTRL_DT_S)   /* 连续域为 20 (deg/s)/deg */
 #define VEL_KD_X                  0.0f
 #define VEL_KP_Y                  0.50f
-#define VEL_KI_Y                  20.0f
+#define VEL_KI_Y                  (20.0f * CTRL_DT_S)
 #define VEL_KD_Y                  0.0f
 
 /* 舵机角度限幅，与改动前的运动范围一致 */
@@ -73,20 +70,7 @@
 #define ANGLE_Y_MIN               0.0f
 #define ANGLE_Y_MAX               80.0f
 
-/* ---------------------------- PID 结构体 --------------------------- */
-typedef struct
-{
-    float kp;
-    float ki;
-    float kd;
-    float integral;        /* 积分项累计值（已乘 ki，单位与输出相同） */
-    float prev_error;      /* 上一次误差，用于微分 */
-    float out_min;         /* 输出下限，同时用于积分限幅 */
-    float out_max;         /* 输出上限 */
-    uint8_t started;       /* 0：第一次计算不做微分，避免启动冲击 */
-} PID_t;
-
-/* 单个云台轴的串级控制状态 */
+/* 单个云台轴的串级控制状态（应用层数据，PID 算法本身在 System/PID.c） */
 typedef struct
 {
     PID_t pos;             /* 外环：位置环 */
@@ -94,99 +78,62 @@ typedef struct
 
     float angle;           /* 当前下发给舵机的角度 (deg) */
     float prev_angle;      /* 上一周期下发的角度 (deg)，用于估算角速度 */
-    float speed_fb;        /* 速度反馈 (deg/s) */
-    float vel_ref;         /* 外环输出的目标角速度 (deg/s) */
 
     float angle_min;
     float angle_max;
     float vel_max;
     float deadband;
-} Axis_Ctrl_t;
+} Gimbal_Axis_t;
 
 /* 全局变量，方便在调试器里观察（不参与外部模块调用） */
 int16_t x_err = 0;         /* 横向像素偏差：中心 X - 目标 X */
 int16_t y_err = 0;         /* 纵向像素偏差：目标 Y - 中心 Y */
 
-static Axis_Ctrl_t axis_x;
-static Axis_Ctrl_t axis_y;
+static Gimbal_Axis_t axis_x;
+static Gimbal_Axis_t axis_y;
 
-/* ------------------------------ PID 计算 --------------------------- */
-static void PID_Reset(PID_t *pid)
-{
-    pid->integral = 0.0f;
-    pid->prev_error = 0.0f;
-    pid->started = 0u;
-}
-
-/* 位置式 PID，输出带限幅 + 抗积分饱和（条件积分） */
-static float PID_Update(PID_t *pid, float error, float dt)
-{
-    float p_term = pid->kp * error;
-    float d_term = 0.0f;
-    float i_new;
-    float out;
-
-    if (pid->started != 0u)
-    {
-        d_term = pid->kd * (error - pid->prev_error) / dt;
-    }
-
-    i_new = pid->integral + pid->ki * error * dt;
-    if (i_new > pid->out_max) i_new = pid->out_max;
-    else if (i_new < pid->out_min) i_new = pid->out_min;
-
-    out = p_term + i_new + d_term;
-
-    if (out > pid->out_max)
-    {
-        out = pid->out_max;
-        /* 已饱和且误差还在把输出往外推：不积分；误差反向时允许退饱和 */
-        if (error < 0.0f) pid->integral = i_new;
-    }
-    else if (out < pid->out_min)
-    {
-        out = pid->out_min;
-        if (error > 0.0f) pid->integral = i_new;
-    }
-    else
-    {
-        pid->integral = i_new;
-    }
-
-    pid->prev_error = error;
-    pid->started = 1u;
-    return out;
-}
-
-/* --------------------------- 轴控制器初始化 ------------------------- */
-static void Axis_Init(Axis_Ctrl_t *axis,
-                      float angle, float angle_min, float angle_max,
-                      float vel_max, float deadband,
-                      float pos_kp, float pos_ki, float pos_kd,
-                      float vel_kp, float vel_ki, float vel_kd)
+/* 配置一个轴的两个 PID。积分限幅取“积分项最大不超过最大角速度”，
+   与原代码中把积分项限制在 ±vel_max 的抗饱和思路一致。 */
+static void Gimbal_Axis_Init(Gimbal_Axis_t *axis,
+                             float angle, float angle_min, float angle_max,
+                             float vel_max, float deadband,
+                             float pos_kp, float pos_ki, float pos_kd,
+                             float vel_kp, float vel_ki, float vel_kd)
 {
     axis->angle = angle;
     axis->prev_angle = angle;
-    axis->speed_fb = 0.0f;
-    axis->vel_ref = 0.0f;
     axis->angle_min = angle_min;
     axis->angle_max = angle_max;
     axis->vel_max = vel_max;
     axis->deadband = deadband;
 
-    axis->pos.kp = pos_kp;
-    axis->pos.ki = pos_ki;
-    axis->pos.kd = pos_kd;
-    axis->pos.out_min = -vel_max;
-    axis->pos.out_max = vel_max;
-    PID_Reset(&axis->pos);
+    /* 外环：输入像素偏差，输出目标角速度 */
+    PID_Init(&axis->pos);
+    axis->pos.Kp = pos_kp;
+    axis->pos.Ki = pos_ki;
+    axis->pos.Kd = pos_kd;
+    axis->pos.OutMin = -vel_max;
+    axis->pos.OutMax = vel_max;
+    if (pos_ki != 0.0f)
+    {
+        axis->pos.IntegralMax = vel_max / pos_ki;
+        axis->pos.IntegralMin = -axis->pos.IntegralMax;
+        PID_EnableOpt(&axis->pos, PID_OPT_INTEGRAL_LIMIT);
+    }
 
-    axis->vel.kp = vel_kp;
-    axis->vel.ki = vel_ki;
-    axis->vel.kd = vel_kd;
-    axis->vel.out_min = -vel_max;
-    axis->vel.out_max = vel_max;
-    PID_Reset(&axis->vel);
+    /* 内环：输入角速度误差，输出舵机角速度指令 */
+    PID_Init(&axis->vel);
+    axis->vel.Kp = vel_kp;
+    axis->vel.Ki = vel_ki;
+    axis->vel.Kd = vel_kd;
+    axis->vel.OutMin = -vel_max;
+    axis->vel.OutMax = vel_max;
+    if (vel_ki != 0.0f)
+    {
+        axis->vel.IntegralMax = vel_max / vel_ki;
+        axis->vel.IntegralMin = -axis->vel.IntegralMax;
+        PID_EnableOpt(&axis->vel, PID_OPT_INTEGRAL_LIMIT);
+    }
 }
 
 /* ------------------- 单个轴的串级 PID 计算（每周期调用） -------------------
@@ -194,8 +141,9 @@ static void Axis_Init(Axis_Ctrl_t *axis,
  * dt        : 控制周期 (s)
  * 返回值    : 本周期应下发给舵机的角度 (deg)
  * ------------------------------------------------------------------------ */
-static float Axis_Update(Axis_Ctrl_t *axis, float pos_error, float dt)
+static float Gimbal_Axis_Update(Gimbal_Axis_t *axis, float pos_error, float dt)
 {
+    float vel_ref;
     float speed_cmd;
     float next_angle;
     uint8_t at_limit = 0u;
@@ -204,27 +152,27 @@ static float Axis_Update(Axis_Ctrl_t *axis, float pos_error, float dt)
     if (pos_error >= -axis->deadband && pos_error <= axis->deadband)
     {
         /* 目标已在中心死区内：清外环积分并把目标速度设为 0，防止来回抖 */
-        PID_Reset(&axis->pos);
-        axis->vel_ref = 0.0f;
+        PID_Clear(&axis->pos);
+        vel_ref = 0.0f;
     }
     else
     {
-        axis->vel_ref = PID_Update(&axis->pos, pos_error, dt);
+        /* 让 Error0 = Target - Actual = 0 - (-pos_error) = pos_error */
+        axis->pos.Target = 0.0f;
+        axis->pos.Actual = -pos_error;
+        PID_Update(&axis->pos);
+        vel_ref = axis->pos.Out;
     }
 
-    /* 兜底限幅，保证速度给定不超过最大角速度 */
-    if (axis->vel_ref > axis->vel_max) axis->vel_ref = axis->vel_max;
-    else if (axis->vel_ref < -axis->vel_max) axis->vel_ref = -axis->vel_max;
+    /* 外环输出已在 PID 中限幅为 ±vel_max */
+    axis->vel.Target = vel_ref;
 
     /* ===================== 内环：速度环 ===================== */
     /* 没有编码器：用上一周期舵机角度指令的变化率作为速度反馈 (deg/s)。
        以后有编码器/陀螺仪时，把这里替换成实测角速度即可。 */
-    axis->speed_fb = (axis->angle - axis->prev_angle) / dt;
-
-    speed_cmd = PID_Update(&axis->vel, axis->vel_ref - axis->speed_fb, dt);
-
-    if (speed_cmd > axis->vel_max) speed_cmd = axis->vel_max;
-    else if (speed_cmd < -axis->vel_max) speed_cmd = -axis->vel_max;
+    axis->vel.Actual = (axis->angle - axis->prev_angle) / dt;
+    PID_Update(&axis->vel);
+    speed_cmd = axis->vel.Out;
 
     /* 舵机本质上是位置执行器：对角速度指令积分得到角度指令，
        通过不断更新角度指令让舵机按目标速度平滑转动 */
@@ -243,9 +191,9 @@ static float Axis_Update(Axis_Ctrl_t *axis, float pos_error, float dt)
 
     if (at_limit != 0u)
     {
-        /* 到达限位：清积分，防止继续向限位方向累积（抗积分饱和） */
-        PID_Reset(&axis->vel);
-        PID_Reset(&axis->pos);
+        /* 到达限位：清两个环的积分和历史状态，防止继续向限位方向累积 */
+        PID_Clear(&axis->vel);
+        PID_Clear(&axis->pos);
     }
 
     axis->prev_angle = axis->angle;
@@ -263,15 +211,15 @@ int main(void)
     Servo2_Init();
 
     /* X 轴（Servo1，水平）：初始 90°，范围 0~180° */
-    Axis_Init(&axis_x, 90.0f, ANGLE_X_MIN, ANGLE_X_MAX,
-              VEL_MAX_X, POS_DEADBAND_X,
-              POS_KP_X, POS_KI_X, POS_KD_X,
-              VEL_KP_X, VEL_KI_X, VEL_KD_X);
+    Gimbal_Axis_Init(&axis_x, 90.0f, ANGLE_X_MIN, ANGLE_X_MAX,
+                     VEL_MAX_X, POS_DEADBAND_X,
+                     POS_KP_X, POS_KI_X, POS_KD_X,
+                     VEL_KP_X, VEL_KI_X, VEL_KD_X);
     /* Y 轴（Servo2，俯仰）：初始 40°，范围 0~80° */
-    Axis_Init(&axis_y, 40.0f, ANGLE_Y_MIN, ANGLE_Y_MAX,
-              VEL_MAX_Y, POS_DEADBAND_Y,
-              POS_KP_Y, POS_KI_Y, POS_KD_Y,
-              VEL_KP_Y, VEL_KI_Y, VEL_KD_Y);
+    Gimbal_Axis_Init(&axis_y, 40.0f, ANGLE_Y_MIN, ANGLE_Y_MAX,
+                     VEL_MAX_Y, POS_DEADBAND_Y,
+                     POS_KP_Y, POS_KI_Y, POS_KD_Y,
+                     VEL_KP_Y, VEL_KI_Y, VEL_KD_Y);
 
     Servo1_SetAngle(axis_x.angle);
     Servo2_SetAngle(axis_y.angle);
@@ -326,8 +274,8 @@ int main(void)
         }
 
         /* ---------- 串级 PID：每个控制周期都执行 ---------- */
-        Servo1_SetAngle(Axis_Update(&axis_x, (float)x_err, CTRL_DT_S));
-        Servo2_SetAngle(Axis_Update(&axis_y, (float)y_err, CTRL_DT_S));
+        Servo1_SetAngle(Gimbal_Axis_Update(&axis_x, (float)x_err, CTRL_DT_S));
+        Servo2_SetAngle(Gimbal_Axis_Update(&axis_y, (float)y_err, CTRL_DT_S));
 
         Delay_ms(3);
     }
